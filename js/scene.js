@@ -32,6 +32,12 @@ class CampusScene {
     this.pathAnimOffset = 0;
 
     this.timeMode = "day"; // 'day' | 'sunset' | 'night'
+    this.satelliteMode = true; // 預設開啟高解析真實衛星影像底圖
+    this.satelliteMesh = null;
+    this.satelliteMaterial = null;
+    this.groundMesh = null;
+    this.classicTerrainGroup = new THREE.Group();
+    this.classicRoadsGroup = new THREE.Group();
     this.cameraAnim = null;
     this.clock = new THREE.Clock();
 
@@ -129,19 +135,47 @@ class CampusScene {
   }
 
   buildTerrain() {
-    // 大地基座
-    const groundGeo = new THREE.PlaneGeometry(1400, 1400);
+    // 大地遠景基座
+    const groundGeo = new THREE.PlaneGeometry(1600, 1600);
     const groundMat = new THREE.MeshStandardMaterial({
-      color: 0xe2eed3, // 清新草地溫潤綠色
-      roughness: 0.9,
-      metalness: 0.05
+      color: this.satelliteMode ? 0x5c6e4e : 0xe2eed3, // 衛星模式下自然銜接周遭綠意，經典模式下為清新草綠
+      roughness: 0.92,
+      metalness: 0.04
     });
     const ground = new THREE.Mesh(groundGeo, groundMat);
     ground.rotation.x = -Math.PI / 2;
-    ground.position.y = -0.3;
+    ground.position.y = -0.35;
     ground.receiveShadow = true;
     this.scene.add(ground);
+    this.groundMesh = ground;
 
+    // 高解析度正修科大實景衛星影像底圖 (對齊校園 3D 座標與方位)
+    const satLoader = new THREE.TextureLoader();
+    const satTexture = satLoader.load("assets/satellite_map.jpg");
+    satTexture.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    satTexture.minFilter = THREE.LinearMipmapLinearFilter;
+    satTexture.magFilter = THREE.LinearFilter;
+
+    const satGeo = new THREE.PlaneGeometry(750, 656);
+    const satMat = new THREE.MeshStandardMaterial({
+      map: satTexture,
+      color: 0xffffff,
+      roughness: 0.92,
+      metalness: 0.02,
+      polygonOffset: true,
+      polygonOffsetFactor: 1,
+      polygonOffsetUnits: 1
+    });
+    const satMesh = new THREE.Mesh(satGeo, satMat);
+    satMesh.rotation.x = -Math.PI / 2;
+    satMesh.position.set(20, 0.02, 10);
+    satMesh.receiveShadow = true;
+    satMesh.visible = this.satelliteMode;
+    this.scene.add(satMesh);
+    this.satelliteMesh = satMesh;
+    this.satelliteMaterial = satMat;
+
+    // 經典簡約底圖群組 (切換關閉衛星影像時顯示)
     // 校園核心基地底板 (地圖輪廓，微抬高展現主校區立體感)
     const campusBaseGeo = new THREE.BoxGeometry(480, 1, 420);
     const campusBaseMat = new THREE.MeshStandardMaterial({
@@ -151,7 +185,7 @@ class CampusScene {
     const campusBase = new THREE.Mesh(campusBaseGeo, campusBaseMat);
     campusBase.position.set(30, -0.5, 0);
     campusBase.receiveShadow = true;
-    this.scene.add(campusBase);
+    this.classicTerrainGroup.add(campusBase);
 
     // 澄清湖水域 (大埤路以西)
     const lakeGeo = new THREE.PlaneGeometry(280, 280, 32, 32);
@@ -166,7 +200,7 @@ class CampusScene {
     lake.rotation.x = -Math.PI / 2;
     lake.position.set(-270, 0.1, 20);
     lake.receiveShadow = true;
-    this.scene.add(lake);
+    this.classicTerrainGroup.add(lake);
     this.waterMesh = lake;
 
     // 長庚醫院專用停車場區塊 (正修路北側)
@@ -175,7 +209,10 @@ class CampusScene {
     const cghParking = new THREE.Mesh(cghParkingGeo, cghParkingMat);
     cghParking.position.set(-30, 0.1, -65);
     cghParking.receiveShadow = true;
-    this.scene.add(cghParking);
+    this.classicTerrainGroup.add(cghParking);
+
+    this.classicTerrainGroup.visible = !this.satelliteMode;
+    this.scene.add(this.classicTerrainGroup);
   }
 
   buildRoadsAndPaths() {
@@ -195,7 +232,7 @@ class CampusScene {
     chengqingRd.rotation.x = -Math.PI / 2;
     chengqingRd.position.set(20, 0.05, 160);
     chengqingRd.receiveShadow = true;
-    this.scene.add(chengqingRd);
+    this.classicRoadsGroup.add(chengqingRd);
 
     // 澄清路中央分隔白虛線
     for (let x = -220; x <= 260; x += 18) {
@@ -204,7 +241,7 @@ class CampusScene {
       const stripe = new THREE.Mesh(stripeGeo, stripeMat);
       stripe.rotation.x = -Math.PI / 2;
       stripe.position.set(x, 0.08, 160);
-      this.scene.add(stripe);
+      this.classicRoadsGroup.add(stripe);
     }
 
     // 正門前斑馬線 (斑馬線垂直於澄清路)
@@ -214,7 +251,7 @@ class CampusScene {
       const zbar = new THREE.Mesh(zebraGeo, zebraMat);
       zbar.rotation.x = -Math.PI / 2;
       zbar.position.set(-50 + i, 0.08, 160);
-      this.scene.add(zbar);
+      this.classicRoadsGroup.add(zbar);
     }
 
     // 2. 大埤路 (地圖左側縱向大道，通往澄清湖)
@@ -223,7 +260,7 @@ class CampusScene {
     dapiRd.rotation.x = -Math.PI / 2;
     dapiRd.position.set(-175, 0.05, 30);
     dapiRd.receiveShadow = true;
-    this.scene.add(dapiRd);
+    this.classicRoadsGroup.add(dapiRd);
 
     // 3. 正修路 (穿過校園中段的斜向主要幹道)
     const zhengxiuRdGeo = new THREE.PlaneGeometry(20, 360);
@@ -232,7 +269,7 @@ class CampusScene {
     zhengxiuRd.rotation.z = -Math.PI / 4.5; // 斜切貫穿校園
     zhengxiuRd.position.set(10, 0.06, -70);
     zhengxiuRd.receiveShadow = true;
-    this.scene.add(zhengxiuRd);
+    this.classicRoadsGroup.add(zhengxiuRd);
 
     // 4. 濱山街 (右上角道路)
     const binshanStGeo = new THREE.PlaneGeometry(22, 180);
@@ -240,14 +277,17 @@ class CampusScene {
     binshanSt.rotation.x = -Math.PI / 2;
     binshanSt.rotation.z = -Math.PI / 3.8;
     binshanSt.position.set(170, 0.05, -170);
-    this.scene.add(binshanSt);
+    this.classicRoadsGroup.add(binshanSt);
 
     // 5. 正門中軸迎賓大道 (正門 -> 綜合大樓)
     const mainAvenueGeo = new THREE.PlaneGeometry(20, 35);
     const mainAvenue = new THREE.Mesh(mainAvenueGeo, walkwayMat);
     mainAvenue.rotation.x = -Math.PI / 2;
     mainAvenue.position.set(-50, 0.06, 125);
-    this.scene.add(mainAvenue);
+    this.classicRoadsGroup.add(mainAvenue);
+
+    this.classicRoadsGroup.visible = !this.satelliteMode;
+    this.scene.add(this.classicRoadsGroup);
 
     // 6. 中央停車場 [P] (介於 10工管館、27生活創意、29產學大樓之間)
     const centerParkingGeo = new THREE.BoxGeometry(40, 0.3, 36);
@@ -1491,6 +1531,9 @@ class CampusScene {
           line.material.emissiveIntensity = 0.4;
         });
       }
+      if (this.satelliteMaterial) {
+        this.satelliteMaterial.color.setHex(0xffffff);
+      }
     } else if (mode === "sunset") {
       this.scene.background = new THREE.Color(0xfdba74);
       this.scene.fog.color = new THREE.Color(0xfdba74);
@@ -1505,6 +1548,9 @@ class CampusScene {
         this.nightLightingLinesGroup.children.forEach(line => {
           line.material.emissiveIntensity = 0.8;
         });
+      }
+      if (this.satelliteMaterial) {
+        this.satelliteMaterial.color.setHex(0xffddb8);
       }
     } else if (mode === "night") {
       this.scene.background = new THREE.Color(0x090d16);
@@ -1522,6 +1568,19 @@ class CampusScene {
           line.material.emissiveIntensity = 1.8;
         });
       }
+      if (this.satelliteMaterial) {
+        this.satelliteMaterial.color.setHex(0x5b6b82);
+      }
+    }
+  }
+
+  setSatelliteMode(enabled) {
+    this.satelliteMode = enabled;
+    if (this.satelliteMesh) this.satelliteMesh.visible = enabled;
+    if (this.classicTerrainGroup) this.classicTerrainGroup.visible = !enabled;
+    if (this.classicRoadsGroup) this.classicRoadsGroup.visible = !enabled;
+    if (this.groundMesh) {
+      this.groundMesh.material.color.setHex(enabled ? 0x5c6e4e : 0xe2eed3);
     }
   }
 

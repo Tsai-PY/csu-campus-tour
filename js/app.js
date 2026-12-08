@@ -282,14 +282,25 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // 10. 白天 / 夕陽 / 夜晚模式切換
-  document.querySelectorAll(".time-mode-btn").forEach(btn => {
+  document.querySelectorAll(".time-mode-btn[data-mode]").forEach(btn => {
     btn.addEventListener("click", () => {
-      document.querySelectorAll(".time-mode-btn").forEach(b => b.classList.remove("active"));
+      document.querySelectorAll(".time-mode-btn[data-mode]").forEach(b => b.classList.remove("active"));
       btn.classList.add("active");
       const mode = btn.dataset.mode;
       scene.setTimeMode(mode);
     });
   });
+
+  // 10.5 真實衛星影像底圖切換
+  const toggleSatelliteBtn = document.getElementById("toggle-satellite-btn");
+  if (toggleSatelliteBtn) {
+    toggleSatelliteBtn.addEventListener("click", () => {
+      const nextState = !scene.satelliteMode;
+      scene.setSatelliteMode(nextState);
+      toggleSatelliteBtn.classList.toggle("active", nextState);
+      toggleSatelliteBtn.textContent = nextState ? "🛰️ 衛星影像" : "🗺️ 經典底圖";
+    });
+  }
 
   // 11. 右側面板分頁切換 (主題導覽 / 路徑規劃)
   document.querySelectorAll(".panel-tab").forEach(tab => {
