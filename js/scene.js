@@ -39,8 +39,6 @@ class CampusScene {
     this.satelliteMaterial = null;
     this.satelliteRoofMesh = null;
     this.satelliteRoofMaterial = null;
-    this.satelliteWallMesh = null;
-    this.satelliteWallMaterial = null;
     this.groundMesh = null;
     this.classicTerrainGroup = new THREE.Group();
     this.classicRoadsGroup = new THREE.Group();
@@ -527,18 +525,14 @@ class CampusScene {
     });
   }
 
-  // 將真實衛星影像依世界座標精準投影貼圖至所有 3D 建築物屋頂與側面立面
+  // 將真實衛星影像依世界座標精準投影貼圖至所有 3D 建築物屋頂表面
   applySatelliteToBuildingRoofs() {
     if (!this.satelliteTexture) return;
 
     const { cx, cz, w: satW, h: satH } = this.satelliteBounds;
-    const roofPositions = [];
-    const roofNormals = [];
-    const roofUvs = [];
-
-    const wallPositions = [];
-    const wallNormals = [];
-    const wallUvs = [];
+    const positions = [];
+    const normals = [];
+    const uvs = [];
 
     const v0 = new THREE.Vector3();
     const v1 = new THREE.Vector3();
@@ -550,7 +544,6 @@ class CampusScene {
     const boxSize = new THREE.Vector3();
 
     const skipTypes = new Set(["gate", "parking", "court", "skybridge"]);
-    const obliqueFactor = 0.32; // 斜向投影係數：沿牆面外法線取樣 Google Maps 衛星圖建物側面立面與材質色調
 
     this.data.buildings.forEach(b => {
       if (skipTypes.has(b.type)) return;
@@ -594,101 +587,50 @@ class CampusScene {
           e2.subVectors(v2, v0);
           faceNormal.crossVectors(e1, e2).normalize();
 
+          // 僅投影至朝上的屋頂面 (含平屋頂、階梯退縮屋頂、弧形與拱形屋頂)
           const avgY = (v0.y + v1.y + v2.y) / 3;
-          const verts = [v0, v1, v2];
-
-          // 1. 屋頂面投影 (朝上的平屋頂、階梯退縮屋頂、弧形與拱形屋頂)
           if (faceNormal.y > 0.35 && avgY > 3.0) {
             const lift = 0.09; // 略高於屋頂結構面，搭配 polygonOffset 杜絕 Z-fighting
+            const verts = [v0, v1, v2];
             for (let k = 0; k < 3; k++) {
               const vk = verts[k];
-              roofPositions.push(vk.x, vk.y + lift, vk.z);
-              roofNormals.push(faceNormal.x, faceNormal.y, faceNormal.z);
+              positions.push(vk.x, vk.y + lift, vk.z);
+              normals.push(faceNormal.x, faceNormal.y, faceNormal.z);
 
+              // 世界座標 (wx, wz) 精準映射至衛星圖資 UV
               const u = (vk.x - cx) / satW + 0.5;
               const v = (cz - vk.z) / satH + 0.5;
-              roofUvs.push(u, v);
-            }
-          }
-          // 2. 建物側面立面投影 (利用衛星圖斜向投影貼上建築側面，保留 07 土木系館正面實景照片)
-          else if (Math.abs(faceNormal.y) < 0.35 && boxSize.y >= 2.0) {
-            if (b.id === "b07" && faceNormal.z > 0.7) {
-              continue; // 保留土木系館正面超人力霸王與招生看板實景照片
-            }
-            const horizLen = Math.hypot(faceNormal.x, faceNormal.z);
-            if (horizLen < 0.5) continue;
-
-            const nx = faceNormal.x / horizLen;
-            const nz = faceNormal.z / horizLen;
-            const wallLift = 0.09; // 位於原本窗格貼圖 (0.05) 外側，徹底杜絕閃爍
-
-            for (let k = 0; k < 3; k++) {
-              const vk = verts[k];
-              wallPositions.push(vk.x + nx * wallLift, vk.y, vk.z + nz * wallLift);
-              wallNormals.push(faceNormal.x, faceNormal.y, faceNormal.z);
-
-              // 從屋頂邊緣 (drop = 0) 順著牆面外法線斜向延展取樣衛星影像，與屋頂無縫銜接
-              const drop = Math.max(0, tempBox.max.y - vk.y);
-              const sampleX = vk.x + nx * drop * obliqueFactor;
-              const sampleZ = vk.z + nz * drop * obliqueFactor;
-              const u = (sampleX - cx) / satW + 0.5;
-              const v = (cz - sampleZ) / satH + 0.5;
-              wallUvs.push(u, v);
+              uvs.push(u, v);
             }
           }
         }
       });
     });
 
-    if (roofPositions.length > 0) {
-      const roofGeo = new THREE.BufferGeometry();
-      roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(roofPositions, 3));
-      roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(roofNormals, 3));
-      roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(roofUvs, 2));
+    if (positions.length === 0) return;
 
-      const roofMat = new THREE.MeshStandardMaterial({
-        map: this.satelliteTexture,
-        color: 0xffffff,
-        roughness: 0.85,
-        metalness: 0.05,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2
-      });
+    const roofGeo = new THREE.BufferGeometry();
+    roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
 
-      const roofMesh = new THREE.Mesh(roofGeo, roofMat);
-      roofMesh.receiveShadow = true;
-      roofMesh.visible = this.satelliteMode;
-      this.scene.add(roofMesh);
+    const roofMat = new THREE.MeshStandardMaterial({
+      map: this.satelliteTexture,
+      color: 0xffffff,
+      roughness: 0.85,
+      metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
 
-      this.satelliteRoofMesh = roofMesh;
-      this.satelliteRoofMaterial = roofMat;
-    }
+    const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+    roofMesh.receiveShadow = true;
+    roofMesh.visible = this.satelliteMode;
+    this.scene.add(roofMesh);
 
-    if (wallPositions.length > 0) {
-      const wallGeo = new THREE.BufferGeometry();
-      wallGeo.setAttribute("position", new THREE.Float32BufferAttribute(wallPositions, 3));
-      wallGeo.setAttribute("normal", new THREE.Float32BufferAttribute(wallNormals, 3));
-      wallGeo.setAttribute("uv", new THREE.Float32BufferAttribute(wallUvs, 2));
-
-      const wallMat = new THREE.MeshStandardMaterial({
-        map: this.satelliteTexture,
-        color: 0xe8edf2, // 略微加深側面立面色調，與受光屋頂拉開立體明暗層次
-        roughness: 0.88,
-        metalness: 0.04,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2
-      });
-
-      const wallMesh = new THREE.Mesh(wallGeo, wallMat);
-      wallMesh.receiveShadow = true;
-      wallMesh.visible = this.satelliteMode;
-      this.scene.add(wallMesh);
-
-      this.satelliteWallMesh = wallMesh;
-      this.satelliteWallMaterial = wallMat;
-    }
+    this.satelliteRoofMesh = roofMesh;
+    this.satelliteRoofMaterial = roofMat;
   }
 
   // 01 學校正門 (澄清路迎賓大門與警衛哨)
@@ -1710,9 +1652,6 @@ class CampusScene {
       if (this.satelliteRoofMaterial) {
         this.satelliteRoofMaterial.color.setHex(0xffffff);
       }
-      if (this.satelliteWallMaterial) {
-        this.satelliteWallMaterial.color.setHex(0xe8edf2);
-      }
     } else if (mode === "sunset") {
       this.scene.background = new THREE.Color(0xfdba74);
       this.scene.fog.color = new THREE.Color(0xfdba74);
@@ -1733,9 +1672,6 @@ class CampusScene {
       }
       if (this.satelliteRoofMaterial) {
         this.satelliteRoofMaterial.color.setHex(0xffddb8);
-      }
-      if (this.satelliteWallMaterial) {
-        this.satelliteWallMaterial.color.setHex(0xffcfa3);
       }
     } else if (mode === "night") {
       this.scene.background = new THREE.Color(0x090d16);
@@ -1759,9 +1695,6 @@ class CampusScene {
       if (this.satelliteRoofMaterial) {
         this.satelliteRoofMaterial.color.setHex(0x5b6b82);
       }
-      if (this.satelliteWallMaterial) {
-        this.satelliteWallMaterial.color.setHex(0x475569);
-      }
     }
   }
 
@@ -1769,7 +1702,6 @@ class CampusScene {
     this.satelliteMode = enabled;
     if (this.satelliteMesh) this.satelliteMesh.visible = enabled;
     if (this.satelliteRoofMesh) this.satelliteRoofMesh.visible = enabled;
-    if (this.satelliteWallMesh) this.satelliteWallMesh.visible = enabled;
     if (this.classicTerrainGroup) this.classicTerrainGroup.visible = !enabled;
     if (this.classicRoadsGroup) this.classicRoadsGroup.visible = !enabled;
     if (this.groundMesh) {
