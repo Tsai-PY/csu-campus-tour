@@ -33,8 +33,12 @@ class CampusScene {
 
     this.timeMode = "day"; // 'day' | 'sunset' | 'night'
     this.satelliteMode = true; // 預設開啟高解析真實衛星影像底圖
+    this.satelliteBounds = { cx: 20, cz: 10, w: 750, h: 656 };
+    this.satelliteTexture = null;
     this.satelliteMesh = null;
     this.satelliteMaterial = null;
+    this.satelliteRoofMesh = null;
+    this.satelliteRoofMaterial = null;
     this.groundMesh = null;
     this.classicTerrainGroup = new THREE.Group();
     this.classicRoadsGroup = new THREE.Group();
@@ -92,6 +96,7 @@ class CampusScene {
 
     // 7. 建立符合新地圖的 25 座建築群 (包含 20 天橋、14 機電工廠)
     this.buildBuildings();
+    this.applySatelliteToBuildingRoofs();
 
     // 8. 建立 3D 浮動編號地標圖標與 AED 安全標記
     this.buildBuildingPins();
@@ -155,8 +160,10 @@ class CampusScene {
     satTexture.anisotropy = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     satTexture.minFilter = THREE.LinearMipmapLinearFilter;
     satTexture.magFilter = THREE.LinearFilter;
+    this.satelliteTexture = satTexture;
 
-    const satGeo = new THREE.PlaneGeometry(750, 656);
+    const { cx, cz, w: satW, h: satH } = this.satelliteBounds;
+    const satGeo = new THREE.PlaneGeometry(satW, satH);
     const satMat = new THREE.MeshStandardMaterial({
       map: satTexture,
       color: 0xffffff,
@@ -168,7 +175,7 @@ class CampusScene {
     });
     const satMesh = new THREE.Mesh(satGeo, satMat);
     satMesh.rotation.x = -Math.PI / 2;
-    satMesh.position.set(20, 0.02, 10);
+    satMesh.position.set(cx, 0.02, cz);
     satMesh.receiveShadow = true;
     satMesh.visible = this.satelliteMode;
     this.scene.add(satMesh);
@@ -516,6 +523,114 @@ class CampusScene {
       this.buildingMeshes.set(b.id, bGroup);
       this.clickableObjects.push(visualGroup);
     });
+  }
+
+  // 將真實衛星影像依世界座標精準投影貼圖至所有 3D 建築物屋頂表面
+  applySatelliteToBuildingRoofs() {
+    if (!this.satelliteTexture) return;
+
+    const { cx, cz, w: satW, h: satH } = this.satelliteBounds;
+    const positions = [];
+    const normals = [];
+    const uvs = [];
+
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+    const v2 = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const faceNormal = new THREE.Vector3();
+    const tempBox = new THREE.Box3();
+    const boxSize = new THREE.Vector3();
+
+    const skipTypes = new Set(["gate", "parking", "court", "skybridge"]);
+
+    this.data.buildings.forEach(b => {
+      if (skipTypes.has(b.type)) return;
+      const bGroup = this.buildingMeshes.get(b.id);
+      if (!bGroup) return;
+
+      bGroup.updateMatrixWorld(true);
+
+      bGroup.traverse(obj => {
+        if (!obj.isMesh || !obj.geometry) return;
+
+        // 跳過垂直窗格、照片平面與細小裝飾物 (天線、太陽能板、柱子、冷氣通風管等)
+        const geoType = obj.geometry.type || "";
+        if (geoType === "PlaneGeometry" || geoType === "SphereGeometry" || geoType === "TorusGeometry" || geoType === "ConeGeometry") {
+          return;
+        }
+
+        tempBox.setFromObject(obj);
+        tempBox.getSize(boxSize);
+        if (boxSize.x < 5 || boxSize.z < 5 || tempBox.max.y < 3.0) {
+          return;
+        }
+
+        const posAttr = obj.geometry.attributes && obj.geometry.attributes.position;
+        if (!posAttr) return;
+
+        const indexAttr = obj.geometry.index;
+        const triCount = indexAttr ? indexAttr.count / 3 : posAttr.count / 3;
+        const matWorld = obj.matrixWorld;
+
+        for (let t = 0; t < triCount; t++) {
+          const i0 = indexAttr ? indexAttr.getX(t * 3) : t * 3;
+          const i1 = indexAttr ? indexAttr.getX(t * 3 + 1) : t * 3 + 1;
+          const i2 = indexAttr ? indexAttr.getX(t * 3 + 2) : t * 3 + 2;
+
+          v0.fromBufferAttribute(posAttr, i0).applyMatrix4(matWorld);
+          v1.fromBufferAttribute(posAttr, i1).applyMatrix4(matWorld);
+          v2.fromBufferAttribute(posAttr, i2).applyMatrix4(matWorld);
+
+          e1.subVectors(v1, v0);
+          e2.subVectors(v2, v0);
+          faceNormal.crossVectors(e1, e2).normalize();
+
+          // 僅投影至朝上的屋頂面 (含平屋頂、階梯退縮屋頂、弧形與拱形屋頂)
+          const avgY = (v0.y + v1.y + v2.y) / 3;
+          if (faceNormal.y > 0.35 && avgY > 3.0) {
+            const lift = 0.09; // 略高於屋頂結構面，搭配 polygonOffset 杜絕 Z-fighting
+            const verts = [v0, v1, v2];
+            for (let k = 0; k < 3; k++) {
+              const vk = verts[k];
+              positions.push(vk.x, vk.y + lift, vk.z);
+              normals.push(faceNormal.x, faceNormal.y, faceNormal.z);
+
+              // 世界座標 (wx, wz) 精準映射至衛星圖資 UV
+              const u = (vk.x - cx) / satW + 0.5;
+              const v = (cz - vk.z) / satH + 0.5;
+              uvs.push(u, v);
+            }
+          }
+        }
+      });
+    });
+
+    if (positions.length === 0) return;
+
+    const roofGeo = new THREE.BufferGeometry();
+    roofGeo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+    roofGeo.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+    roofGeo.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+
+    const roofMat = new THREE.MeshStandardMaterial({
+      map: this.satelliteTexture,
+      color: 0xffffff,
+      roughness: 0.85,
+      metalness: 0.05,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2
+    });
+
+    const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+    roofMesh.receiveShadow = true;
+    roofMesh.visible = this.satelliteMode;
+    this.scene.add(roofMesh);
+
+    this.satelliteRoofMesh = roofMesh;
+    this.satelliteRoofMaterial = roofMat;
   }
 
   // 01 學校正門 (澄清路迎賓大門與警衛哨)
@@ -1534,6 +1649,9 @@ class CampusScene {
       if (this.satelliteMaterial) {
         this.satelliteMaterial.color.setHex(0xffffff);
       }
+      if (this.satelliteRoofMaterial) {
+        this.satelliteRoofMaterial.color.setHex(0xffffff);
+      }
     } else if (mode === "sunset") {
       this.scene.background = new THREE.Color(0xfdba74);
       this.scene.fog.color = new THREE.Color(0xfdba74);
@@ -1551,6 +1669,9 @@ class CampusScene {
       }
       if (this.satelliteMaterial) {
         this.satelliteMaterial.color.setHex(0xffddb8);
+      }
+      if (this.satelliteRoofMaterial) {
+        this.satelliteRoofMaterial.color.setHex(0xffddb8);
       }
     } else if (mode === "night") {
       this.scene.background = new THREE.Color(0x090d16);
@@ -1571,12 +1692,16 @@ class CampusScene {
       if (this.satelliteMaterial) {
         this.satelliteMaterial.color.setHex(0x5b6b82);
       }
+      if (this.satelliteRoofMaterial) {
+        this.satelliteRoofMaterial.color.setHex(0x5b6b82);
+      }
     }
   }
 
   setSatelliteMode(enabled) {
     this.satelliteMode = enabled;
     if (this.satelliteMesh) this.satelliteMesh.visible = enabled;
+    if (this.satelliteRoofMesh) this.satelliteRoofMesh.visible = enabled;
     if (this.classicTerrainGroup) this.classicTerrainGroup.visible = !enabled;
     if (this.classicRoadsGroup) this.classicRoadsGroup.visible = !enabled;
     if (this.groundMesh) {
